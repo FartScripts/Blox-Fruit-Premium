@@ -1,0 +1,373 @@
+--=============================================================================
+-- Merged Luna GUI + Safe Demo Blox's Fruit Integration (NPC list included)
+-- WARNING: This script is SAFE for Studio / private testing only.
+-- It DOES NOT include remote-exploiting or automation that targets live public servers.
+-- If you want to run real game automation, put that code in a ModuleScript named
+-- `BloxFruitImpl` in ReplicatedStorage and ONLY run that place in Private Mode.
+--=============================================================================
+
+-- ===== Loader =====
+local ok, Luna = pcall(function()
+    return loadstring(game:HttpGet("https://raw.nebulasoftworks.xyz/luna", true))()
+end)
+if not ok or not Luna then
+    warn("Failed to load Luna UI library. Check internet or loader URL.")
+    return
+end
+
+-- ===== Window =====
+local Window = Luna:CreateWindow({
+    Name = "Blox's Fruit — UI Suite",
+    Subtitle = "by Unknown & Anonymous",
+    LogoID = nil,
+    LoadingEnabled = true,
+    LoadingTitle = "Blox's Fruit Interface",
+    LoadingSubtitle = "by Unknown & Anonymous",
+    ConfigSettings = { RootFolder = nil, ConfigFolder = "BloxFruitUI" },
+    KeySystem = false
+})
+
+-- ===== Home tab =====
+Window:CreateHomeTab({
+    SupportedExecutors = {"Studio", "Synapse", "KRNL"},
+    DiscordInvite = "1234",
+    Icon = 1
+})
+Luna:Notification({
+    Title = "Blox's Fruit UI",
+    Icon = "home",
+    ImageSource = "Material",
+    Content = "Luna UI loaded. Use 'Blox's Fruit' for demos. Do not run automation on public servers."
+})
+
+-- ===== Blox's Fruit Tab & Settings Tab =====
+local Tab = Window:CreateTab({ Name = "Blox's Fruit", Icon = "eco", ImageSource = "Material", ShowTitle = true })
+pcall(function() Tab:BuildConfigSection() end)
+local SettingsTab = Window:CreateTab({ Name = "Settings", Icon = "settings", ImageSource = "Material", ShowTitle = true })
+
+-- ===== Services and basic helpers =====
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local LocalPlayer = Players.LocalPlayer
+
+local function safeNotify(title, content)
+    pcall(function() Luna:Notification({ Title = title, Content = content, Icon = "info", ImageSource = "Material" }) end)
+end
+
+-- ===== FIND / MOVE HELPERS (safe demo behavior) =====
+local function findFruits()
+    local fruits = {}
+    for _, v in ipairs(workspace:GetDescendants()) do
+        if v:IsA("BasePart") and v.Name:lower():find("fruit") then
+            table.insert(fruits, v)
+        end
+    end
+    return fruits
+end
+
+local function findNPCs()
+    -- Finds Models containing a Humanoid (common pattern for NPCs)
+    local npcs = {}
+    -- Prefer "Enemies" folder if present
+    local candidateRoots = {}
+    if workspace:FindFirstChild("Enemies") then table.insert(candidateRoots, workspace.Enemies) end
+    table.insert(candidateRoots, workspace)
+    local seen = {}
+    for _, root in ipairs(candidateRoots) do
+        for _, obj in ipairs(root:GetDescendants()) do
+            if obj:IsA("Model") and not seen[obj] then
+                local humanoid = obj:FindFirstChildOfClass("Humanoid")
+                local hrp = obj:FindFirstChild("HumanoidRootPart") or obj:FindFirstChild("Torso") or obj:FindFirstChild("UpperTorso")
+                if humanoid and hrp then
+                    table.insert(npcs, { Model = obj, Name = obj.Name, HRP = hrp })
+                    seen[obj] = true
+                end
+            end
+        end
+    end
+    return npcs
+end
+
+local function moveToPosition(pos, timeout)
+    timeout = timeout or 6
+    local char = LocalPlayer.Character
+    if not char or not char:FindFirstChild("HumanoidRootPart") then return false end
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    if not humanoid or humanoid.Health <= 0 then return false end
+    humanoid:MoveTo(pos)
+    local ok = humanoid.MoveToFinished:Wait()
+    return ok
+end
+
+local function teleportTo(pos)
+    local char = LocalPlayer.Character
+    if not char or not char:FindFirstChild("HumanoidRootPart") then return false end
+    local hrp = char.HumanoidRootPart
+    pcall(function() hrp.CFrame = CFrame.new(pos) * CFrame.new(0, 3, 0) end)
+    return true
+end
+
+-- ===== ESP helpers =====
+local ESP_TABLE = {}
+local function clearESP()
+    for _, g in ipairs(ESP_TABLE) do pcall(function() g:Destroy() end) end
+    ESP_TABLE = {}
+end
+local function createESPMarkers()
+    clearESP()
+    for _, part in ipairs(findFruits()) do
+        if part and part:IsA("BasePart") then
+            local gui = Instance.new("BillboardGui")
+            gui.Name = "BFruitESP"
+            gui.Adornee = part
+            gui.Size = UDim2.new(0,120,0,30)
+            gui.AlwaysOnTop = true
+            gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+            local label = Instance.new("TextLabel", gui)
+            label.Size = UDim2.new(1,0,1,0)
+            label.BackgroundTransparency = 0.35
+            label.Text = "Fruit"
+            label.TextColor3 = Color3.new(1,1,1)
+            label.TextScaled = true
+            label.Font = Enum.Font.GothamBold
+            table.insert(ESP_TABLE, gui)
+        end
+    end
+end
+
+-- ===== BF MODULE (demo + integration hook) =====
+local BF = {}
+BF.flags = { AutoFarm = false, AutoQuest = false, AutoSetSpawn = false, AutoSuperhuman = false, FastAttack = false, ESP = false }
+
+-- Integration hook: optional ModuleScript at ReplicatedStorage.BloxFruitImpl
+local ImplModule = nil
+pcall(function()
+    if ReplicatedStorage:FindFirstChild("BloxFruitImpl") and ReplicatedStorage.BloxFruitImpl:IsA("ModuleScript") then
+        ImplModule = require(ReplicatedStorage.BloxFruitImpl)
+        safeNotify("Integration", "BloxFruitImpl module found. GUI will prefer it where available.")
+    end
+end)
+
+local function callImpl(funcName, ...)
+    if ImplModule and type(ImplModule[funcName]) == "function" then
+        local ok, ret = pcall(function() return ImplModule[funcName](...) end)
+        if not ok then warn("ImplModule."..funcName.." error:", ret) end
+        return ok, ret
+    end
+    return false
+end
+
+-- ===== AutoFarm demo =====
+function BF:startAutoFarm()
+    if BF.flags.AutoFarm then return end
+    BF.flags.AutoFarm = true
+    safeNotify("AutoFarm", "Started (demo).")
+    if callImpl("startAutoFarm") then return end
+    spawn(function()
+        while BF.flags.AutoFarm do
+            local fruits = findFruits()
+            if #fruits == 0 then wait(1.2) else
+                for _, f in ipairs(fruits) do
+                    if not BF.flags.AutoFarm then break end
+                    if f and f.Parent then
+                        local pos = (f:IsA("BasePart") and f.Position) or (f:FindFirstChild("Handle") and f.Handle.Position)
+                        if pos then
+                            local ok = moveToPosition(pos + Vector3.new(0,2,0))
+                            if not ok then pcall(function() teleportTo(pos + Vector3.new(0,3,0)) end) end
+                            wait(0.5)
+                        end
+                    end
+                end
+            end
+            wait(0.2)
+        end
+        safeNotify("AutoFarm", "Stopped (demo).")
+    end)
+end
+function BF:stopAutoFarm() BF.flags.AutoFarm = false; callImpl("stopAutoFarm") end
+
+-- ===== AutoQuest demo =====
+function BF:startAutoQuest()
+    if BF.flags.AutoQuest then return end
+    BF.flags.AutoQuest = true
+    safeNotify("AutoQuest", "Started (demo).")
+    if callImpl("startAutoQuest") then return end
+    spawn(function()
+        while BF.flags.AutoQuest do
+            pcall(function() if type(CheckQuest) == "function" then CheckQuest() end end)
+            print("[Demo] AutoQuest tick")
+            wait(3)
+        end
+        safeNotify("AutoQuest", "Stopped (demo).")
+    end)
+end
+function BF:stopAutoQuest() BF.flags.AutoQuest = false; callImpl("stopAutoQuest") end
+
+-- ===== AutoSetSpawn demo =====
+function BF:setAutoSetSpawn(on) BF.flags.AutoSetSpawn = on and true or false; safeNotify("AutoSetSpawn", "Set: "..tostring(BF.flags.AutoSetSpawn)); callImpl("setAutoSetSpawn", on) end
+
+-- ===== AutoSuperhuman demo =====
+function BF:setAutoSuperhuman(on)
+    BF.flags.AutoSuperhuman = on and true or false
+    safeNotify("AutoSuperhuman", "Set: "..tostring(BF.flags.AutoSuperhuman))
+    if callImpl("setAutoSuperhuman", on) then return end
+    if BF.flags.AutoSuperhuman then
+        spawn(function()
+            while BF.flags.AutoSuperhuman do
+                pcall(function()
+                    for _, tool in pairs(LocalPlayer.Backpack:GetChildren()) do
+                        if tool:IsA("Tool") then print("[Demo] Tool:", tool.Name) end
+                    end
+                end)
+                wait(5)
+            end
+        end)
+    end
+end
+
+-- ===== FastAttack demo flag =====
+function BF:setFastAttack(on) BF.flags.FastAttack = on and true or false; safeNotify("FastAttack", "Set: "..tostring(BF.flags.FastAttack)); callImpl("setFastAttack", on) end
+
+-- ===== ESP demo =====
+function BF:setESP(on) BF.flags.ESP = on and true or false; if BF.flags.ESP then createESPMarkers() else clearESP() end; safeNotify("ESP", "Set: "..tostring(BF.flags.ESP)); callImpl("setESP", on) end
+
+-- ===== Teleport to nearest fruit =====
+function BF:teleportToNearestFruit()
+    if callImpl("teleportToNearestFruit") then return end
+    local fruits = findFruits()
+    if #fruits == 0 then safeNotify("Teleport", "No fruits found (demo)."); return end
+    table.sort(fruits, function(a,b)
+        local pa = a.Position; local pb = b.Position
+        local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        local da = hrp and (pa - hrp.Position).Magnitude or math.huge
+        local db = hrp and (pb - hrp.Position).Magnitude or math.huge
+        return da < db
+    end)
+    local target = fruits[1]
+    teleportTo(target.Position + Vector3.new(0,3,0))
+    safeNotify("Teleport", "Teleported to nearest fruit (demo).")
+end
+
+-- ===== Teleport/Move to selected NPC (demo) =====
+function BF:goToNPC(npcModel)
+    if callImpl("goToNPC", npcModel) then return end
+    if not npcModel or not npcModel.Parent then safeNotify("NPC", "NPC not found."); return end
+    local hrp = npcModel:FindFirstChild("HumanoidRootPart") or npcModel:FindFirstChild("Torso") or npcModel:FindFirstChild("UpperTorso")
+    if not hrp then safeNotify("NPC", "NPC has no root part."); return end
+    -- Move or teleport for demo (no attacks, no remotes)
+    local ok = moveToPosition(hrp.Position + Vector3.new(0, 5, 0))
+    if not ok then teleportTo(hrp.Position + Vector3.new(0, 5, 0)) end
+    safeNotify("NPC", "Moved to NPC (demo): "..tostring(npcModel.Name))
+end
+
+-- ===== UI wiring (Luna controls) =====
+
+-- Auto Farm
+Tab:CreateToggle({ Name = "Auto Farm", Description = "Demo: moves to parts named 'fruit' in Workspace", CurrentValue = false, Callback = function(v) if v then BF:startAutoFarm() else BF:stopAutoFarm() end end }, "AutoFarmToggle")
+
+-- Auto Quest
+Tab:CreateToggle({ Name = "Auto Quest", Description = "Demo-only: prints quest ticks (no remotes)", CurrentValue = false, Callback = function(v) if v then BF:startAutoQuest() else BF:stopAutoQuest() end end }, "AutoQuestToggle")
+
+-- Auto Set Spawn
+Tab:CreateToggle({ Name = "Auto Set Spawn", Description = "Demo-only flag (no remotes)", CurrentValue = false, Callback = function(v) BF:setAutoSetSpawn(v) end }, "AutoSetSpawnToggle")
+
+-- Auto Superhuman
+Tab:CreateToggle({ Name = "Auto Superhuman", Description = "Demo-only checks/backpack prints", CurrentValue = false, Callback = function(v) BF:setAutoSuperhuman(v) end }, "AutoSuperhumanToggle")
+
+-- Fast Attack (demo flag)
+Tab:CreateToggle({ Name = "Fast Attack (Demo)", Description = "Demo flag only (no real attack automation)", CurrentValue = false, Callback = function(v) BF:setFastAttack(v) end }, "FastAttackToggle")
+
+-- ESP
+Tab:CreateToggle({ Name = "ESP", Description = "Show labels above fruit parts (demo)", CurrentValue = false, Callback = function(v) BF:setESP(v) end }, "ESPToggle")
+
+-- Teleport to nearest fruit
+Tab:CreateButton({ Name = "Teleport To Nearest Fruit", Description = "Teleports to nearest fruit part (demo)", Callback = function() BF:teleportToNearestFruit() end })
+
+-- ===== NPC list & NPC actions (your requested NPC names) =====
+-- Create a dynamic dropdown of NPC names (models with Humanoid). It refreshes periodically.
+local npcOptions = {}
+local npcSelection = nil
+local npcDropdown = Tab:CreateDropdown({
+    Name = "NPC: Select Target",
+    Description = "Select an NPC (model with Humanoid) to move to (demo).",
+    Options = {},
+    CurrentOption = {},
+    MultipleOptions = false,
+    SpecialType = nil,
+    Callback = function(opt)
+        if type(opt) == "table" then opt = opt[1] end
+        npcSelection = opt
+    end
+}, "NPCSelect")
+
+-- Button: Go To NPC (demo)
+Tab:CreateButton({
+    Name = "Go To NPC (Demo)",
+    Description = "Move/teleport near the selected NPC (demo only).",
+    Callback = function()
+        if not npcSelection then safeNotify("NPC", "No NPC selected."); return end
+        -- locate model by name (there could be multiple with same name; choose first with humanoid)
+        local found = nil
+        for _, info in ipairs(findNPCs()) do
+            if info.Name == npcSelection then found = info.Model; break end
+        end
+        if not found then safeNotify("NPC", "Selected NPC not found right now."); return end
+        BF:goToNPC(found)
+    end
+})
+
+-- Periodically refresh NPC list (every 2 seconds)
+spawn(function()
+    while true do
+        local npcs = findNPCs()
+        local names = {}
+        for _, info in ipairs(npcs) do table.insert(names, info.Name) end
+        -- update dropdown if changed
+        local changed = false
+        if #names ~= #npcOptions then changed = true end
+        if not changed then
+            for i=1,#names do if names[i] ~= npcOptions[i] then changed = true; break end end
+        end
+        if changed then
+            npcOptions = names
+            -- replace dropdown options (Luna's Dropdown API may provide method; safest is to recreate)
+            -- Some Luna versions expose a SetOptions method; attempt safe calls, otherwise notify user.
+            local ok2, err = pcall(function()
+                if npcDropdown and type(npcDropdown.Add) == "function" then
+                    -- clear and re-add
+                    npcDropdown:Clear()
+                    for _,n in ipairs(names) do npcDropdown:Add(n) end
+                elseif npcDropdown and npcDropdown.UpdateOptions then
+                    npcDropdown:UpdateOptions(names)
+                else
+                    -- best-effort fallback: notify available NPCs
+                    safeNotify("NPC List Updated", table.concat(names, ", "))
+                end
+            end)
+            if not ok2 then safeNotify("NPC Update Err", tostring(err)) end
+        end
+        wait(2)
+    end
+end)
+
+-- ===== Settings tab controls =====
+SettingsTab:CreateToggle({ Name = "FPS Boost (Visual)", Description = "Demo: toggles a small BlurEffect", CurrentValue = false, Callback = function(v)
+    if v then local b = Instance.new("BlurEffect", game:GetService("Lighting")) b.Name = "BloxFruitDemoFPSBlur" b.Size = 8 else pcall(function() local b = game:GetService("Lighting"):FindFirstChild("BloxFruitDemoFPSBlur"); if b then b:Destroy() end end) end
+end }, "FPSBoostVisual")
+
+SettingsTab:CreateButton({ Name = "Reset UI Position", Callback = function()
+    if Window and type(Window.ResetPosition) == "function" then pcall(function() Window:ResetPosition() end); safeNotify("Settings","UI position reset.") else safeNotify("Settings","Reset not supported by this Luna build.") end
+end })
+
+SettingsTab:CreateButton({ Name = "Close UI", Callback = function()
+    pcall(function() Window:Destroy() end)
+    clearESP()
+    pcall(function() local b = game:GetService("Lighting"):FindFirstChild("BloxFruitDemoFPSBlur"); if b then b:Destroy() end end)
+    safeNotify("Settings", "UI closed.")
+end })
+
+-- ===== Final =====
+Luna:Notification({ Title = "Setup Complete", Icon = "check_circle", ImageSource = "Material", Content = "Merged Luna UI ready. NPC dropdown lists models with Humanoids (names). Use ModuleScript 'BloxFruitImpl' in ReplicatedStorage for private/test-only real implementations." })
+
+-- End of script
